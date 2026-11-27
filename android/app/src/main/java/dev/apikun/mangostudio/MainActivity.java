@@ -5,34 +5,48 @@
 package dev.apikun.mangostudio;
 
 import android.app.NativeActivity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import java.io.File;
 import java.io.IOException;
 
-/**
- * The one activity, as {@link NativeActivity} with the system bars handled. The manifest's theme
- * hides the status bar but not the navigation bar, and nothing ever hid that one again: on a phone
- * held sideways the bar (back and recents) sits on the right edge and stayed there for good. In
- * sticky immersive mode it only shows while the user reaches for it, over the app, and hides
- * itself again after a few seconds — as in every other fullscreen app.
- */
 public class MainActivity extends NativeActivity {
-    /** The marker that the All-files-access page was already opened once; per install (per user). */
     private static final String ASKED_ALL_FILES = "asked-all-files";
-    /** The marker that the microphone was already asked about once; per install (per user). */
     private static final String ASKED_MICROPHONE = "asked-microphone";
-    /** The code the microphone's runtime permission ask answers. */
     private static final int ASK_MICROPHONE = 1;
+
+    private float cursorX = 400f;
+    private float cursorY = 300f;
+    private float lastTouchX = 0f;
+    private float lastTouchY = 0f;
+    private ArrowCursorView cursorView;
+    private boolean isMouseMode = true;
+    private boolean isLeftPressed = false;
+    private int screenW = 1920;
+    private int screenH = 1080;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -40,14 +54,179 @@ public class MainActivity extends NativeActivity {
         askForAllFiles();
         askForMicrophone();
         hideBars();
+        setupMouseOverlay();
     }
 
-    /**
-     * The mixer's tracks and One-click audio recording take an input device in (Settings > Audio's
-     * input device): recording hears the microphone, which needs the runtime {@code RECORD_AUDIO}
-     * grant. Once per install this asks for it at the launch; a device that never grants it records
-     * no input, and everything else keeps working.
-     */
+    // Custom PC Arrow Cursor View
+    private static class ArrowCursorView extends View {
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path arrowPath = new Path();
+
+        public ArrowCursorView(Context context) {
+            super(context);
+            fillPaint.setColor(Color.WHITE);
+            fillPaint.setStyle(Paint.Style.FILL);
+
+            strokePaint.setColor(Color.BLACK);
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(3.5f);
+
+            // Standard PC Mouse Arrow Shape (Tip at 0,0)
+            arrowPath.moveTo(0, 0);
+            arrowPath.lineTo(0, 42);
+            arrowPath.lineTo(11, 32);
+            arrowPath.lineTo(19, 48);
+            arrowPath.lineTo(25, 45);
+            arrowPath.lineTo(17, 29);
+            arrowPath.lineTo(30, 29);
+            arrowPath.close();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            canvas.drawPath(arrowPath, fillPaint);
+            canvas.drawPath(arrowPath, strokePaint);
+        }
+    }
+
+    private void setupMouseOverlay() {
+        DisplayMetrics dm = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getMetrics(dm);
+        screenW = dm.widthPixels;
+        screenH = dm.heightPixels;
+        cursorX = screenW / 2f;
+        cursorY = screenH / 2f;
+
+        // Trackpad Touch Layer
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setOnTouchListener((v, event) -> {
+            if (!isMouseMode) return false;
+
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    lastTouchX = event.getRawX();
+                    lastTouchY = event.getRawY();
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = (event.getRawX() - lastTouchX) * 1.35f; // Pointer Speed
+                    float dy = (event.getRawY() - lastTouchY) * 1.35f;
+                    lastTouchX = event.getRawX();
+                    lastTouchY = event.getRawY();
+
+                    cursorX = Math.max(0, Math.min(screenW - 5, cursorX + dx));
+                    cursorY = Math.max(0, Math.min(screenH - 5, cursorY + dy));
+                    updateCursorPosition();
+
+                    if (isLeftPressed) {
+                        sendMouseEvent(MotionEvent.ACTION_MOVE, MotionEvent.BUTTON_PRIMARY);
+                    } else {
+                        sendMouseEvent(MotionEvent.ACTION_HOVER_MOVE, 0);
+                    }
+                    break;
+            }
+            return true;
+        });
+
+        // Mouse Arrow Pointer
+        cursorView = new ArrowCursorView(this);
+        FrameLayout.LayoutParams cursorParams = new FrameLayout.LayoutParams(60, 60);
+        overlay.addView(cursorView, cursorParams);
+        updateCursorPosition();
+
+        // Compact Left & Right Click Buttons (Bottom Left)
+        LinearLayout clickPanel = new LinearLayout(this);
+        clickPanel.setOrientation(LinearLayout.HORIZONTAL);
+        Button btnLeft = createControlBtn("L-Click");
+        Button btnRight = createControlBtn("R-Click");
+        Button btnToggle = createControlBtn("Mouse: ON");
+
+        btnLeft.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                isLeftPressed = true;
+                sendMouseEvent(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY);
+            } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                isLeftPressed = false;
+                sendMouseEvent(MotionEvent.ACTION_UP, MotionEvent.BUTTON_PRIMARY);
+            }
+            return true;
+        });
+
+        btnRight.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                sendMouseEvent(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_SECONDARY);
+            } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
+                sendMouseEvent(MotionEvent.ACTION_UP, MotionEvent.BUTTON_SECONDARY);
+            }
+            return true;
+        });
+
+        btnToggle.setOnClickListener(v -> {
+            isMouseMode = !isMouseMode;
+            btnToggle.setText(isMouseMode ? "Mouse: ON" : "Touch: ON");
+            cursorView.setVisibility(isMouseMode ? View.VISIBLE : View.GONE);
+        });
+
+        clickPanel.addView(btnLeft);
+        clickPanel.addView(btnRight);
+        clickPanel.addView(btnToggle);
+
+        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.START);
+        panelParams.setMargins(20, 0, 0, 20);
+        overlay.addView(clickPanel, panelParams);
+
+        addContentView(overlay, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void updateCursorPosition() {
+        if (cursorView != null) {
+            cursorView.setX(cursorX);
+            cursorView.setY(cursorY);
+        }
+    }
+
+    private void sendMouseEvent(int action, int buttonState) {
+        long time = SystemClock.uptimeMillis();
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
+        props[0] = new MotionEvent.PointerProperties();
+        props[0].id = 0;
+        props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
+
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
+        coords[0] = new MotionEvent.PointerCoords();
+        coords[0].x = cursorX;
+        coords[0].y = cursorY;
+        coords[0].pressure = (action == MotionEvent.ACTION_DOWN || isLeftPressed) ? 1.0f : 0.0f;
+
+        MotionEvent event = MotionEvent.obtain(
+                time, time, action, 1, props, coords,
+                0, buttonState, 1.0f, 1.0f, 0, 0,
+                InputDevice.SOURCE_MOUSE, 0);
+
+        if (action == MotionEvent.ACTION_HOVER_MOVE) {
+            getWindow().getDecorView().dispatchGenericMotionEvent(event);
+        } else {
+            getWindow().getDecorView().dispatchTouchEvent(event);
+        }
+        event.recycle();
+    }
+
+    private Button createControlBtn(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(11f);
+        b.setTextColor(Color.WHITE);
+        b.setBackgroundColor(Color.argb(160, 25, 25, 25));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, 90);
+        lp.setMargins(6, 0, 6, 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
     private void askForMicrophone() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             return;
@@ -63,14 +242,6 @@ public class MainActivity extends NativeActivity {
         }
     }
 
-    /**
-     * The app saves in the public Documents ({@code Documents/Mango Studio}), which a file manager
-     * reaches on every device — the install's private /data folder many devices hide does not.
-     * Writing there on Android 11+ needs the All-files-access grant, a switch in the system's
-     * settings: once per install this opens that page (one toggle) at the launch, and the native
-     * side moves the user folder over when it finds the grant on. A device that never grants it
-     * keeps the app on the private folder, which works but stays hidden.
-     */
     private void askForAllFiles() {
         if (Build.VERSION.SDK_INT < 30 || Environment.isExternalStorageManager()) {
             return;
@@ -80,8 +251,7 @@ public class MainActivity extends NativeActivity {
             return;
         }
         try {
-            Intent i =
-                new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                     Uri.parse("package:" + getPackageName()));
             startActivity(i);
         } catch (Exception e) {
@@ -99,8 +269,6 @@ public class MainActivity extends NativeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        // Bars come back when an overlay (a dialog, the keyboard) takes the focus: hide them again
-        // when the app has it.
         if (hasFocus) {
             hideBars();
         }
@@ -111,7 +279,6 @@ public class MainActivity extends NativeActivity {
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {
-                // Transient bars: a swipe shows them over the app and they go away on their own.
                 c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 c.hide(WindowInsets.Type.systemBars());
             }
