@@ -69,7 +69,9 @@ public class MainActivity extends NativeActivity {
         askForAllFiles();
         askForMicrophone();
         hideBars();
-        setupMouseOverlay();
+        // NativeActivity creates its native rendering surface after onCreate().
+        // Attach the Java controls after that surface exists so they render above it.
+        getWindow().getDecorView().postDelayed(this::setupMouseOverlay, 800);
     }
 
     private static class ArrowCursorView extends View {
@@ -115,6 +117,16 @@ public class MainActivity extends NativeActivity {
     }
 
     private void setupMouseOverlay() {
+        // This method can be called again after focus changes; never add duplicate overlays.
+        if (overlay != null && overlay.getParent() != null) {
+            overlay.bringToFront();
+            overlay.setElevation(dp(100));
+            if (controlPanel != null) controlPanel.bringToFront();
+            if (floatingHandle != null) floatingHandle.bringToFront();
+            if (cursorView != null) cursorView.bringToFront();
+            return;
+        }
+
         DisplayMetrics dm = new DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         screenW = dm.widthPixels;
@@ -124,6 +136,7 @@ public class MainActivity extends NativeActivity {
 
         ViewGroup content = findViewById(android.R.id.content);
         if (content != null && content.getChildCount() > 0) {
+            // NativeActivity's SurfaceView is normally the first child.
             nativeTarget = content.getChildAt(0);
         }
 
@@ -142,10 +155,15 @@ public class MainActivity extends NativeActivity {
 
         createFloatingToolbar();
 
-        addContentView(overlay, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        overlay.bringToFront();
+        // Add directly to the activity content root, after NativeActivity has
+        // installed its rendering surface. This keeps the toolbar above the DAW.
+        if (content != null) {
+            content.addView(overlay, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            overlay.setElevation(dp(100));
+            overlay.bringToFront();
+        }
     }
 
     private void createFloatingToolbar() {
@@ -425,7 +443,17 @@ public class MainActivity extends NativeActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) hideBars();
+        if (hasFocus) {
+            hideBars();
+            // Native rendering may reclaim the top layer when the app regains focus.
+            getWindow().getDecorView().postDelayed(this::setupMouseOverlay, 250);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        getWindow().getDecorView().postDelayed(this::setupMouseOverlay, 500);
     }
 
     private void hideBars() {
