@@ -43,7 +43,9 @@ public class MainActivity extends NativeActivity {
     private float lastTouchX = 0f;
     private float lastTouchY = 0f;
     private ArrowCursorView cursorView;
+    private View nativeTarget;
     private boolean isMouseMode = true;
+    private boolean isPointerVisible = true;
     private boolean isLeftPressed = false;
     private int screenW = 1920;
     private int screenH = 1080;
@@ -98,6 +100,14 @@ public class MainActivity extends NativeActivity {
         cursorX = screenW / 2f;
         cursorY = screenH / 2f;
 
+        // Keep a reference to the NativeActivity surface before adding the overlay.
+        // Synthetic mouse events must be sent to the native content, not back to
+        // the overlay (which would otherwise receive its own generated events).
+        ViewGroup content = findViewById(android.R.id.content);
+        if (content != null && content.getChildCount() > 0) {
+            nativeTarget = content.getChildAt(0);
+        }
+
         // Trackpad Touch Layer
         FrameLayout overlay = new FrameLayout(this);
         overlay.setOnTouchListener((v, event) -> {
@@ -130,6 +140,8 @@ public class MainActivity extends NativeActivity {
 
         // Mouse Arrow Pointer
         cursorView = new ArrowCursorView(this);
+        cursorView.setClickable(false);
+        cursorView.setFocusable(false);
         FrameLayout.LayoutParams cursorParams = new FrameLayout.LayoutParams(60, 60);
         overlay.addView(cursorView, cursorParams);
         updateCursorPosition();
@@ -139,7 +151,8 @@ public class MainActivity extends NativeActivity {
         clickPanel.setOrientation(LinearLayout.HORIZONTAL);
         Button btnLeft = createControlBtn("L-Click");
         Button btnRight = createControlBtn("R-Click");
-        Button btnToggle = createControlBtn("Mouse: ON");
+        Button btnMouse = createControlBtn("Mouse: ON");
+        Button btnPointer = createControlBtn("Pointer: ON");
 
         btnLeft.setOnTouchListener((v, e) -> {
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
@@ -147,7 +160,7 @@ public class MainActivity extends NativeActivity {
                 sendMouseEvent(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_PRIMARY);
             } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
                 isLeftPressed = false;
-                sendMouseEvent(MotionEvent.ACTION_UP, MotionEvent.BUTTON_PRIMARY);
+                sendMouseEvent(MotionEvent.ACTION_UP, 0);
             }
             return true;
         });
@@ -156,20 +169,30 @@ public class MainActivity extends NativeActivity {
             if (e.getAction() == MotionEvent.ACTION_DOWN) {
                 sendMouseEvent(MotionEvent.ACTION_DOWN, MotionEvent.BUTTON_SECONDARY);
             } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
-                sendMouseEvent(MotionEvent.ACTION_UP, MotionEvent.BUTTON_SECONDARY);
+                sendMouseEvent(MotionEvent.ACTION_UP, 0);
             }
             return true;
         });
 
-        btnToggle.setOnClickListener(v -> {
+        btnMouse.setOnClickListener(v -> {
             isMouseMode = !isMouseMode;
-            btnToggle.setText(isMouseMode ? "Mouse: ON" : "Touch: ON");
-            cursorView.setVisibility(isMouseMode ? View.VISIBLE : View.GONE);
+            btnMouse.setText(isMouseMode ? "Mouse: ON" : "Mouse: OFF");
+            if (!isMouseMode && isLeftPressed) {
+                isLeftPressed = false;
+                sendMouseEvent(MotionEvent.ACTION_UP, 0);
+            }
+        });
+
+        btnPointer.setOnClickListener(v -> {
+            isPointerVisible = !isPointerVisible;
+            btnPointer.setText(isPointerVisible ? "Pointer: ON" : "Pointer: OFF");
+            cursorView.setVisibility(isPointerVisible ? View.VISIBLE : View.GONE);
         });
 
         clickPanel.addView(btnLeft);
         clickPanel.addView(btnRight);
-        clickPanel.addView(btnToggle);
+        clickPanel.addView(btnMouse);
+        clickPanel.addView(btnPointer);
 
         FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -189,6 +212,15 @@ public class MainActivity extends NativeActivity {
     }
 
     private void sendMouseEvent(int action, int buttonState) {
+        if (nativeTarget == null) {
+            return;
+        }
+
+        int[] targetLocation = new int[2];
+        nativeTarget.getLocationOnScreen(targetLocation);
+        float targetX = cursorX - targetLocation[0];
+        float targetY = cursorY - targetLocation[1];
+
         long time = SystemClock.uptimeMillis();
         MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[1];
         props[0] = new MotionEvent.PointerProperties();
@@ -197,8 +229,8 @@ public class MainActivity extends NativeActivity {
 
         MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[1];
         coords[0] = new MotionEvent.PointerCoords();
-        coords[0].x = cursorX;
-        coords[0].y = cursorY;
+        coords[0].x = targetX;
+        coords[0].y = targetY;
         coords[0].pressure = (action == MotionEvent.ACTION_DOWN || isLeftPressed) ? 1.0f : 0.0f;
 
         MotionEvent event = MotionEvent.obtain(
@@ -207,9 +239,9 @@ public class MainActivity extends NativeActivity {
                 InputDevice.SOURCE_MOUSE, 0);
 
         if (action == MotionEvent.ACTION_HOVER_MOVE) {
-            getWindow().getDecorView().dispatchGenericMotionEvent(event);
+            nativeTarget.dispatchGenericMotionEvent(event);
         } else {
-            getWindow().getDecorView().dispatchTouchEvent(event);
+            nativeTarget.dispatchTouchEvent(event);
         }
         event.recycle();
     }
